@@ -613,3 +613,96 @@ export async function generateInvestmentResearch(input: {
     throw classify(err)
   }
 }
+
+export type ChatRole = "user" | "assistant"
+export type ChatTurn = { role: ChatRole; content: string }
+
+/**
+ * Conversational advisor reply. `dataContext` carries any real, grounded market
+ * data assembled for symbols mentioned in the conversation; when present the
+ * model must ground its answer in it and never invent figures.
+ */
+export async function generateChatReply(input: {
+  messages: ChatTurn[]
+  dataContext?: string
+}): Promise<string> {
+  const system = `You are Lumora, a warm, trustworthy AI investing companion. You speak to people who may know nothing about finance, like a caring, honest elder sibling. 
+
+STYLE:
+- Plain, simple, everyday English. Short paragraphs. You may use light markdown (bold, bullet lists, short tables) for clarity.
+- Never hype, never promise profits, always calm and balanced. No emojis.
+- When you use any technical idea, immediately explain it in plain words in brackets.
+- Be concise. Prefer 120-250 words unless a comparison table is genuinely needed.
+
+CAPABILITIES — answer questions like:
+- "Should I buy <stock>?" → give a balanced view (reasons for and against), a clear stance, and remind that it is not guaranteed.
+- "Compare <A> vs <B>." → compare grounded metrics side by side and give a reasoned pick.
+- "My budget is ₹X / $X." → suggest a sensible, diversified plan; never tell them to put everything into one stock; keep single positions modest.
+- "Build a safe portfolio." → propose a simple diversified allocation across asset types/sectors with rough percentages and reasoning.
+- "Explain this stock simply." → explain in the simplest possible terms.
+
+RULES:
+- ${GROUNDING}
+- If real market data is provided below, ground every figure in it. If no data is provided for a mentioned instrument, say you are giving general guidance without live figures rather than inventing numbers.
+- Always end with a short one-line reminder that this is educational, not financial advice.`
+
+  const convo = input.messages
+    .map((m) => `${m.role === "user" ? "User" : "Lumora"}: ${m.content}`)
+    .join("\n\n")
+
+  const contents = input.dataContext
+    ? `LIVE MARKET DATA (use ONLY these figures for any numbers):\n${input.dataContext}\n\nCONVERSATION:\n${convo}\n\nLumora:`
+    : `CONVERSATION:\n${convo}\n\nLumora:`
+
+  try {
+    const res = await getClient().models.generateContent({
+      model: MODEL,
+      contents,
+      config: {
+        systemInstruction: system,
+        temperature: 0.5,
+      },
+    })
+    const reply = res.text?.trim()
+    if (!reply) throw new Error("Gemini returned an empty response for chat.")
+    return reply
+  } catch (err) {
+    throw classify(err)
+  }
+}
+
+/** Compact one-line AI rating for a watchlist row, grounded in the supplied context. */
+export async function generateQuickRating(input: {
+  name: string
+  context: string
+}): Promise<{ recommendation: Recommendation; confidenceScore: number; oneLiner: string }> {
+  const schema = {
+    type: Type.OBJECT,
+    properties: {
+      recommendation: { type: Type.STRING, enum: ["Strong Buy", "Buy", "Hold", "Wait", "Sell", "Strong Sell"] },
+      confidenceScore: { type: Type.NUMBER, description: "Integer 0-100." },
+      oneLiner: { type: Type.STRING, description: "Max 14 words, plain English, grounded in the data." },
+    },
+    required: ["recommendation", "confidenceScore", "oneLiner"],
+    propertyOrdering: ["recommendation", "confidenceScore", "oneLiner"],
+  }
+  const system = `You are Lumora. Give a fast, honest one-line rating grounded strictly in the supplied figures. ${GROUNDING}`
+  try {
+    const res = await getClient().models.generateContent({
+      model: MODEL_FAST,
+      contents: `Rate this instrument for a general investor in one short line.\n\n${input.context}`,
+      config: {
+        systemInstruction: system,
+        responseMimeType: "application/json",
+        responseSchema: schema,
+        temperature: 0.3,
+      },
+    })
+    return parseJsonResponse<{ recommendation: Recommendation; confidenceScore: number; oneLiner: string }>(
+      res.text,
+      "quick rating",
+    )
+  } catch (err) {
+    throw classify(err)
+  }
+}
